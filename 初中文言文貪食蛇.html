@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>文言小青龍 - 教學優化版</title>
+    <style>
+        * { box-sizing: border-box; touch-action: manipulation; }
+        body { 
+            display: flex; flex-direction: column; align-items: center; 
+            background-color: #dcd3c1; font-family: "微軟正黑體", sans-serif;
+            margin: 0; padding: 0; height: 100vh; overflow: hidden;
+        }
+        
+        /* 1. 頂部題目區 (15vh) */
+        #ui-layer {
+            width: 100%; height: 15vh; background: #f5f5dc;
+            border-bottom: 2px solid #8b4513; display: flex; flex-direction: column;
+            justify-content: center; align-items: center; padding: 5px;
+        }
+        #question-box { font-size: 20px; color: #2c1e11; font-weight: bold; text-align: center; }
+        #score-board { font-size: 14px; color: #b71c1c; margin-top: 5px; }
+
+        /* 2. 遊戲畫布區 (65vh) */
+        #game-container { 
+            width: 98vw; height: 65vh; display: flex; justify-content: center; align-items: center;
+            position: relative; margin: 5px 0;
+        }
+        canvas { 
+            background: #fdfaf2; border: 4px solid #5d4037; border-radius: 8px;
+            max-width: 100%; max-height: 100%; box-shadow: 0 4px 10px rgba(0,0,0,0.2);
+        }
+
+        /* 3. 底部控制區 (20vh) - 精簡化 */
+        #controls {
+            width: 100%; height: 20vh; display: grid;
+            grid-template-areas: ". up ." "left pause right" ". down .";
+            grid-template-columns: 80px 80px 80px; grid-template-rows: 45px 45px 45px;
+            gap: 5px; justify-content: center; align-content: center;
+            background: rgba(139, 69, 19, 0.1);
+        }
+        .btn {
+            width: 70px; height: 40px; background: rgba(139, 69, 19, 0.8); color: white;
+            border: none; border-radius: 20px; font-size: 20px; font-weight: bold;
+            display: flex; align-items: center; justify-content: center;
+        }
+        .btn:active { background: #b71c1c; transform: scale(0.9); }
+        #btn-pause { grid-area: pause; background: #546e7a; font-size: 14px; border-radius: 10px; }
+
+        /* 彈窗 */
+        .modal {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: white; border: 3px solid #8b4513; padding: 20px;
+            text-align: center; border-radius: 15px; z-index: 100; width: 80%; max-width: 300px; display: none;
+        }
+        .hl { color: #b71c1c; font-weight: bold; border-bottom: 2px solid #b71c1c; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="question-box">按方向鍵開始</div>
+        <div id="score-board">得分: 0 | P 暫停</div>
+    </div>
+
+    <div id="game-container">
+        <canvas id="gameCanvas" width="800" height="500"></canvas>
+        
+        <div id="end-modal" class="modal">
+            <h3>遊戲結束</h3>
+            <p id="final-score"></p>
+            <input type="text" id="player-name" placeholder="請輸入姓名" style="width:100%; padding:8px; margin-bottom:10px;">
+            <button onclick="submitScore()" style="width:100%; padding:10px; background:#8b4513; color:white; border:none; border-radius:5px;">提交排名</button>
+        </div>
+
+        <div id="rank-modal" class="modal">
+            <h3>龍虎榜</h3>
+            <div id="ranks" style="text-align:left; font-size: 14px; line-height: 1.6;"></div>
+            <button onclick="startGame()" style="margin-top:10px; width:100%; padding:10px; background:#2e7d32; color:white; border:none; border-radius:5px;">再玩一次</button>
+        </div>
+    </div>
+
+    <div id="controls">
+        <button class="btn" style="grid-area: up" onclick="changeDir(0, -1)">↑</button>
+        <button class="btn" style="grid-area: left" onclick="changeDir(-1, 0)">←</button>
+        <button id="btn-pause" class="btn" onclick="togglePause()">暫停</button>
+        <button class="btn" style="grid-area: right" onclick="changeDir(1, 0)">→</button>
+        <button class="btn" style="grid-area: down" onclick="changeDir(0, 1)">↓</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        const grid = 25;
+        const badWords = ["屌", "鳩", "撚", "柒", "死", "衰"];
+
+        let score = 0, snake = [], dx = 0, dy = 0, gameActive = false, isPaused = false;
+        
+        const questions = [
+            { q: "陳太丘與友<span class='hl'>期</span>行", options: ["A. 期待", "B. 約定", "C. 期限"], ans: "B. 約定" },
+            { q: "元方入門不<span class='hl'>顧</span>", options: ["A. 照顧", "B. 回頭看", "C. 顧慮"], ans: "B. 回頭看" },
+            { q: "溫<span class='hl'>故</span>而知新", options: ["A. 舊有的", "B. 故事", "C. 故意"], ans: "A. 舊有的" },
+            { q: "不亦<span class='hl'>說</span>乎", options: ["A. 說話", "B. 喜悅", "C. 勸說"], ans: "B. 喜悅" }
+        ];
+        let currentQ, foods = [];
+
+        function drawDragonHead(x, y) {
+            ctx.save();
+            ctx.translate(x + 12.5, y + 12.5);
+            // 龍角
+            ctx.fillStyle = "#ffeb3b";
+            ctx.fillRect(-10, -15, 4, 8);
+            ctx.fillRect(6, -15, 4, 8);
+            // 龍頭主體
+            ctx.fillStyle = "#2e7d32";
+            ctx.beginPath();
+            ctx.arc(0, 0, 14, 0, Math.PI * 2);
+            ctx.fill();
+            // 眼睛
+            ctx.fillStyle = "white";
+            ctx.beginPath(); ctx.arc(-6, -4, 5, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(6, -4, 5, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = "black";
+            ctx.beginPath(); ctx.arc(-6, -4, 2.5, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(6, -4, 2.5, 0, Math.PI * 2); ctx.fill();
+            // 腮紅
+            ctx.fillStyle = "rgba(255, 100, 100, 0.4)";
+            ctx.beginPath(); ctx.arc(-8, 5, 4, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(8, 5, 4, 0, Math.PI * 2); ctx.fill();
+            ctx.restore();
+        }
+
+        function initLevel() {
+            currentQ = questions[Math.floor(Math.random() * questions.length)];
+            document.getElementById("question-box").innerHTML = currentQ.q;
+            foods = currentQ.options.map(opt => ({
+                text: opt,
+                x: Math.floor(3 + Math.random() * (canvas.width/grid - 6)) * grid,
+                y: Math.floor(3 + Math.random() * (canvas.height/grid - 6)) * grid,
+                isCorrect: opt === currentQ.ans
+            }));
+        }
+
+        function startGame() {
+            score = 0; snake = [{x: 400, y: 250}, {x: 375, y: 250}];
+            dx = grid; dy = 0; gameActive = true; isPaused = false;
+            document.querySelectorAll('.modal').forEach(m => m.style.display = "none");
+            initLevel();
+        }
+
+        function changeDir(nx, ny) {
+            if (!gameActive) startGame();
+            if (isPaused) return;
+            if ((nx === 1 && dx !== -grid) || (nx === -1 && dx !== grid)) { dx = nx * grid; dy = 0; }
+            if ((ny === 1 && dy !== -grid) || (ny === -1 && dy !== grid)) { dy = ny * grid; dx = 0; }
+        }
+
+        function togglePause() {
+            if (!gameActive) return;
+            isPaused = !isPaused;
+            document.getElementById("btn-pause").innerText = isPaused ? "恢復" : "暫停";
+        }
+
+        function update() {
+            if (!gameActive || isPaused) return;
+            const head = { x: snake[0].x + dx, y: snake[0].y + dy };
+            if (head.x < 0 || head.x >= canvas.width || head.y < 0 || head.y >= canvas.height ||
+                snake.some(p => p.x === head.x && p.y === head.y)) return endGame();
+
+            let ate = false;
+            foods.forEach(f => {
+                if (head.x === f.x && head.y === f.y) {
+                    if (f.isCorrect) { score += 10; ate = true; } 
+                    else { score = Math.max(0, score - 5); }
+                    document.getElementById("score-board").innerText = "得分: " + score;
+                }
+            });
+            snake.unshift(head);
+            if (ate) initLevel(); else snake.pop();
+        }
+
+        function render() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            // 畫食物
+            foods.forEach(f => {
+                ctx.fillStyle = "rgba(255,255,255,0.9)"; ctx.beginPath(); ctx.arc(f.x+12.5, f.y+12.5, 25, 0, 7); ctx.fill();
+                ctx.strokeStyle = "#8b4513"; ctx.lineWidth = 2; ctx.stroke();
+                ctx.fillStyle = "#3e2723"; ctx.font = "bold 18px Kaiti"; ctx.textAlign = "center";
+                ctx.fillText(f.text, f.x + 12.5, f.y + 18);
+            });
+            // 畫蛇
+            snake.forEach((p, i) => {
+                if (i === 0) drawDragonHead(p.x, p.y);
+                else {
+                    ctx.fillStyle = "#81c784";
+                    ctx.beginPath(); ctx.arc(p.x + 12.5, p.y + 12.5, 10, 0, 7); ctx.fill();
+                }
+            });
+        }
+
+        function endGame() {
+            gameActive = false;
+            document.getElementById("final-score").innerText = "最終得分：" + score;
+            document.getElementById("end-modal").style.display = "block";
+        }
+
+        function submitScore() {
+            const name = document.getElementById("player-name").value.trim();
+            if (!name || badWords.some(w => name.includes(w))) return alert("名字不合法");
+            let history = JSON.parse(localStorage.getItem('snakeRank_V3') || '[]');
+            history.push({name, score});
+            history.sort((a,b) => b.score - a.score);
+            localStorage.setItem('snakeRank_V3', JSON.stringify(history.slice(0, 5)));
+            showLeaderboard();
+        }
+
+        function showLeaderboard() {
+            const history = JSON.parse(localStorage.getItem('snakeRank_V3') || '[]');
+            document.getElementById("ranks").innerHTML = history.map((s,i) => `<div>#${i+1} ${s.name} - ${s.score}分</div>`).join('');
+            document.getElementById("end-modal").style.display = "none";
+            document.getElementById("rank-modal").style.display = "block";
+        }
+
+        setInterval(() => { update(); render(); }, 180);
+    </script>
+</body>
+</html>
